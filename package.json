@@ -1,0 +1,31 @@
+{
+  "name": "fusion-er",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Dynamic interactive ER diagram explorer for Oracle Fusion Cloud tables and views backed by validated Oracle OEDM metadata.",
+  "scripts": {
+    "build:meta": "node scripts/build-metadata.mjs",
+    "seed:oedm": "node scripts/seed-oedm-relationships.mjs",
+    "build:pk": "node scripts/build-pk-matches.mjs",
+    "server": "node server/index.mjs",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^1.1.5",
+    "@xyflow/react": "^12.6.0",
+    "html-to-image": "^1.11.13",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "@types/react-dom": "^19.1.2",
+    "@vitejs/plugin-react": "^4.4.1",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}
