@@ -817,6 +817,35 @@ function FusionERWorkspace() {
     [flowNodes, setFlowEdges]
   );
 
+  const handleGoHome = () => {
+    setOpenMenu(null);
+    setContextMenu(null);
+    setPathOpen(false);
+    setAuditOpen(false);
+    setPresentationMode(false);
+    setSidebarOpen(true);
+    setQuery("");
+    setTypeFilter("ALL");
+    setPillarFilter("ALL");
+    setAppFilter("ALL");
+    setOnlyWithRels(false);
+    setSelectedEdge(null);
+    setCustomEdges([]);
+    setJoinOverrides({});
+    setSelectedColumns({});
+    if (presets.length > 0) {
+      pushUndo();
+      const homePreset = presets[0];
+      setActivePresetTitle(homePreset.title);
+      setLayoutVersion((v) => v + 1);
+      setCanvasTables(homePreset.tables);
+      setSelectedTable(homePreset.tables[0]);
+      setActiveTab("tables");
+    } else {
+      window.location.href = "/";
+    }
+  };
+
   const handleSelectPreset = (preset: DiagramPreset) => {
     setOpenMenu(null);
     pushUndo();
@@ -887,13 +916,26 @@ function FusionERWorkspace() {
       {!presentationMode && (
         <header className="ddb-menubar">
           <div className="ddb-menubar__left">
-            <div className="ddb-logo" title="FusionER - Oracle Fusion Cloud ER Explorer">
+            <button
+              type="button"
+              className="ddb-logo"
+              onClick={handleGoHome}
+              title="FusionER - Back to Home"
+              aria-label="FusionER Home"
+            >
               <Database size={18} />
-            </div>
+            </button>
 
             <div className="ddb-title-block">
               <div className="ddb-title-line">
-                <span className="ddb-title-prefix">FusionER /</span>
+                <button
+                  type="button"
+                  className="ddb-title-prefix ddb-title-prefix--btn"
+                  onClick={handleGoHome}
+                  title="Back to Home"
+                >
+                  FusionER /
+                </button>
                 <span className="ddb-title-static">{activePresetTitle}</span>
               </div>
 

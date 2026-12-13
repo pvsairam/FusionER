@@ -126,13 +126,37 @@ pre,
   width: 34px;
   height: 34px;
   border-radius: 8px;
+  border: none;
   background: linear-gradient(145deg, #2563eb, #0ea5e9);
   color: #fff;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+  cursor: pointer;
   box-shadow: 0 2px 8px rgba(37, 99, 235, 0.35);
+  transition: transform 0.14s ease, filter 0.14s ease;
+}
+
+.ddb-logo:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.ddb-logo:active {
+  transform: translateY(0);
+}
+
+.ddb-title-prefix--btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  font: inherit;
+  cursor: pointer;
+}
+
+.ddb-title-prefix--btn:hover {
+  color: var(--accent);
 }
 
 .ddb-title-block {
