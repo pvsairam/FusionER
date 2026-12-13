@@ -8,6 +8,7 @@
     "build:meta": "node scripts/build-metadata.mjs",
     "seed:oedm": "node scripts/seed-oedm-relationships.mjs",
     "build:pk": "node scripts/build-pk-matches.mjs",
+    "export:static": "node scripts/export-static.mjs",
     "server": "node server/index.mjs",
     "dev": "vite",
     "build": "vite build",

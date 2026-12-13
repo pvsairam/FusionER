@@ -1,0 +1,1 @@
+{"CST_STD_COST_INTFC_GT":[["EXTERNAL_SYSTEM_REFERENCE","VARCHAR2",240,0,1,0,0,"External System Reference."],["EXTERNAL_SYSTEM_REF_ID","VARCHAR2",30,0,2,0,0,"External System Reference Id."],["ROW_NUM","NUMBER",0,1,3,0,0,"Row Number."]]}
