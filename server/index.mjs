@@ -293,8 +293,8 @@ function buildSqlJoin(
   const cleanTableSet = new Set(cleanTables);
   const placeholders = cleanTables.map(() => "?").join(",");
   const allowedRelTypes = includePkMatches
-    ? "('FK', 'VIEW_JOIN', 'PK_MATCH')"
-    : "('FK', 'VIEW_JOIN')";
+    ? "('FK', 'BIP_JOIN', 'VIEW_JOIN', 'PK_MATCH')"
+    : "('FK', 'BIP_JOIN', 'VIEW_JOIN')";
 
   const dbRels = db
     .prepare(
@@ -348,8 +348,8 @@ function buildSqlJoin(
     aliasMap.set(t, makeShortAlias(t, usedAliases));
   }
 
-  // Prefer user's explicit CUSTOM joins, then official OEDM FK > VIEW_JOIN > PK_MATCH
-  const relPriority = { CUSTOM: 0, FK: 1, VIEW_JOIN: 2, PK_MATCH: 3 };
+  // Prefer user's explicit CUSTOM joins, then official OEDM FK > BIP_JOIN > VIEW_JOIN > PK_MATCH
+  const relPriority = { CUSTOM: 0, FK: 1, BIP_JOIN: 2, VIEW_JOIN: 3, PK_MATCH: 4 };
   const adj = new Map();
   for (const t of cleanTables) adj.set(t, []);
   const sortedRels = [...relRows].sort((a, b) => {
@@ -571,15 +571,15 @@ function findShortestJoinPath(fromTable, toTable, maxHops = 4, includePkMatches 
   if (start === goal) return { found: true, tables: [start], edges: [] };
 
   const allowedTypes = includePkMatches
-    ? "('FK', 'VIEW_JOIN', 'PK_MATCH', 'VIEW_SOURCE')"
-    : "('FK', 'VIEW_JOIN', 'VIEW_SOURCE')";
+    ? "('FK', 'BIP_JOIN', 'VIEW_JOIN', 'PK_MATCH', 'VIEW_SOURCE')"
+    : "('FK', 'BIP_JOIN', 'VIEW_JOIN', 'VIEW_SOURCE')";
 
   const getAdjStmt = db.prepare(`
     SELECT * FROM relationships
     WHERE rel_type IN ${allowedTypes} AND confidence = 'EXACT'
       AND (source_table = ? OR target_table = ?)
       AND source_table != target_table
-    ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'VIEW_JOIN' THEN 2 WHEN 'PK_MATCH' THEN 3 ELSE 4 END
+    ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'BIP_JOIN' THEN 2 WHEN 'VIEW_JOIN' THEN 3 WHEN 'PK_MATCH' THEN 4 ELSE 5 END
   `);
 
   const visited = new Set([start]);
@@ -645,7 +645,7 @@ const server = http.createServer(async (req, res) => {
         oedmDocumented: db.prepare("SELECT COUNT(*) as c FROM objects WHERE oedm_url IS NOT NULL").get().c,
         oedmSynced: db.prepare("SELECT COUNT(*) as c FROM objects WHERE oedm_synced = 1").get().c,
         totalRelationships: db.prepare("SELECT COUNT(*) as c FROM relationships").get().c,
-        verifiedFkRelationships: db.prepare("SELECT COUNT(*) as c FROM relationships WHERE rel_type IN ('FK','VIEW_JOIN','VIEW_SOURCE')").get().c,
+        verifiedFkRelationships: db.prepare("SELECT COUNT(*) as c FROM relationships WHERE rel_type IN ('FK','BIP_JOIN','VIEW_JOIN','VIEW_SOURCE')").get().c,
         pkMatchRelationships: db.prepare("SELECT COUNT(*) as c FROM relationships WHERE rel_type = 'PK_MATCH'").get().c,
         exactRelationships: db.prepare("SELECT COUNT(*) as c FROM relationships WHERE confidence='EXACT'").get().c,
         pillars: db
@@ -837,7 +837,7 @@ const server = http.createServer(async (req, res) => {
       const outgoing = db
         .prepare(
           `SELECT * FROM relationships WHERE source_table = ? ${relFilterSql}
-           ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'VIEW_JOIN' THEN 2 WHEN 'VIEW_SOURCE' THEN 3 ELSE 4 END, target_table`
+           ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'BIP_JOIN' THEN 2 WHEN 'VIEW_JOIN' THEN 3 WHEN 'VIEW_SOURCE' THEN 4 ELSE 5 END, target_table`
         )
         .all(tableName)
         .map(hydrateRelationship);
@@ -845,7 +845,7 @@ const server = http.createServer(async (req, res) => {
       const incoming = db
         .prepare(
           `SELECT * FROM relationships WHERE target_table = ? AND source_table != ? ${relFilterSql}
-           ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'VIEW_JOIN' THEN 2 WHEN 'VIEW_SOURCE' THEN 3 ELSE 4 END, source_table`
+           ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'BIP_JOIN' THEN 2 WHEN 'VIEW_JOIN' THEN 3 WHEN 'VIEW_SOURCE' THEN 4 ELSE 5 END, source_table`
         )
         .all(tableName, tableName)
         .map(hydrateRelationship);
@@ -902,7 +902,7 @@ const server = http.createServer(async (req, res) => {
            WHERE source_table IN (${placeholders})
              AND target_table IN (${placeholders})
              ${relFilterSql}
-           ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'VIEW_JOIN' THEN 2 WHEN 'VIEW_SOURCE' THEN 3 ELSE 4 END, confidence DESC, id ASC`
+           ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'BIP_JOIN' THEN 2 WHEN 'VIEW_JOIN' THEN 3 WHEN 'VIEW_SOURCE' THEN 4 ELSE 5 END, confidence DESC, id ASC`
         )
         .all(...tableNames, ...tableNames)
         .map(hydrateRelationship);
@@ -916,9 +916,9 @@ const server = http.createServer(async (req, res) => {
            ${relFilterSql}`
       );
 
-      // All FK/PK_MATCH columns per table
+      // All FK/BIP_JOIN/PK_MATCH columns per table
       const fkColsStmt = db.prepare(
-        `SELECT source_columns FROM relationships WHERE source_table = ? AND rel_type IN ('FK', 'VIEW_JOIN'${
+        `SELECT source_columns FROM relationships WHERE source_table = ? AND rel_type IN ('FK', 'BIP_JOIN', 'VIEW_JOIN'${
           includePkMatches ? ", 'PK_MATCH'" : ""
         })`
       );

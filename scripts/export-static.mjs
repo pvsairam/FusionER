@@ -74,7 +74,7 @@ const rels = db
     `SELECT id, source_table, source_columns, target_table, target_columns,
             rel_type, cardinality, confidence, source_ref, join_condition
      FROM relationships
-     ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'VIEW_JOIN' THEN 2 WHEN 'VIEW_SOURCE' THEN 3 ELSE 4 END, id ASC`
+     ORDER BY CASE rel_type WHEN 'FK' THEN 1 WHEN 'BIP_JOIN' THEN 2 WHEN 'VIEW_JOIN' THEN 3 WHEN 'VIEW_SOURCE' THEN 4 ELSE 5 END, id ASC`
   )
   .all();
 

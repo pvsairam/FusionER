@@ -74,6 +74,31 @@ const DATE_EFFECTIVE_COLS = new Set([
   "EFFECTIVE_LATEST_CHANGE",
 ]);
 
+export function baseOracleType(dt) {
+  const s = String(dt || "").toUpperCase();
+  if (!s) return "";
+  if (
+    s.startsWith("VARCHAR") ||
+    s.startsWith("CHAR") ||
+    s.startsWith("NVARCHAR") ||
+    s.startsWith("CLOB")
+  ) {
+    return "STR";
+  }
+  if (
+    s.startsWith("NUMBER") ||
+    s.startsWith("INT") ||
+    s.startsWith("FLOAT") ||
+    s.startsWith("BINARY_")
+  ) {
+    return "NUM";
+  }
+  if (s.startsWith("DATE") || s.startsWith("TIMESTAMP")) {
+    return "DATE";
+  }
+  return s;
+}
+
 function decodeEntities(str) {
   return str
     .replace(/&nbsp;/gi, " ")
@@ -322,6 +347,8 @@ export function extractViewSqlJoins(viewSql, knownTables, db) {
 
 /**
  * Deterministically resolve target primary/unique key column(s) for a verified Oracle OEDM FK.
+ * Enforces Oracle base data-type compatibility (never joins VARCHAR2 to NUMBER) and checks
+ * Primary Keys, Unique Keys (is_uk), and exact/suffix natural keys before falling back.
  * Never fabricates a column name that doesn't exist in targetTable.
  */
 export function resolveTargetColumns(db, fk) {
@@ -342,54 +369,164 @@ export function resolveTargetColumns(db, fk) {
   }
 
   const targetColRows = db
-    .prepare("SELECT column_name, is_pk, is_uk FROM columns WHERE table_name = ?")
+    .prepare("SELECT column_name, data_type, is_pk, is_uk FROM columns WHERE table_name = ?")
     .all(targetTable);
-  const targetColSet = new Set(targetColRows.map((r) => r.column_name));
+  const targetColMap = new Map(
+    targetColRows.map((r) => [
+      r.column_name,
+      { ...r, baseType: baseOracleType(r.data_type) },
+    ])
+  );
 
-  // Verify source columns exist (if source table is in catalog)
-  const srcColCount = db
-    .prepare("SELECT COUNT(*) as c FROM columns WHERE table_name = ?")
-    .get(sourceTable)?.c || 0;
-  if (srcColCount > 0) {
-    const srcColSet = new Set(
-      db
-        .prepare("SELECT column_name FROM columns WHERE table_name = ?")
-        .all(sourceTable)
-        .map((r) => r.column_name)
-    );
-    const validSrc = sourceColumns.every((c) => srcColSet.has(c));
+  // Verify source columns exist and capture their Oracle data types
+  const srcColRows = db
+    .prepare("SELECT column_name, data_type FROM columns WHERE table_name = ?")
+    .all(sourceTable);
+  const srcColMap = new Map(
+    srcColRows.map((r) => [r.column_name, baseOracleType(r.data_type)])
+  );
+  if (srcColRows.length > 0) {
+    const validSrc = sourceColumns.every((c) => srcColMap.has(c));
     if (!validSrc) {
       return { targetColumns: [], confidence: "DOCUMENTED", joinCondition: null };
     }
   }
 
+  const typesCompatible = (srcCol, tgtColName) => {
+    const tInfo = targetColMap.get(tgtColName);
+    if (!tInfo) return false;
+    const sType = srcColMap.get(srcCol) || "";
+    const tType = tInfo.baseType || "";
+    if (sType && tType && sType !== tType) return false;
+    return true;
+  };
+
+  const nonDatePk = pkCols.filter((c) => !DATE_EFFECTIVE_COLS.has(c));
+  const ukCols = targetColRows.filter((r) => r.is_uk === 1).map((r) => r.column_name);
+
   let resolved = [];
 
   if (sourceColumns.length === 1) {
     const srcCol = sourceColumns[0];
-    const nonDatePk = pkCols.filter((c) => !DATE_EFFECTIVE_COLS.has(c));
+    const singlePk =
+      pkCols.length === 1
+        ? pkCols[0]
+        : nonDatePk.length === 1
+        ? nonDatePk[0]
+        : null;
 
-    if (pkCols.length === 1 && targetColSet.has(pkCols[0])) {
-      resolved = [pkCols[0]];
-    } else if (nonDatePk.length === 1 && targetColSet.has(nonDatePk[0])) {
-      resolved = [nonDatePk[0]];
-    } else if (pkCols.includes(srcCol) && targetColSet.has(srcCol)) {
-      resolved = [srcCol];
-    } else if (targetColSet.has(srcCol)) {
+    // 1. Exact column name is part of target PK and data type matches
+    if (pkCols.includes(srcCol) && typesCompatible(srcCol, srcCol)) {
       resolved = [srcCol];
     }
-  } else {
-    // Composite FK
-    const nonDatePk = pkCols.filter((c) => !DATE_EFFECTIVE_COLS.has(c));
-    if (sourceColumns.every((c) => targetColSet.has(c))) {
-      resolved = [...sourceColumns];
-    } else if (pkCols.length === sourceColumns.length && pkCols.every((c) => targetColSet.has(c))) {
-      resolved = [...pkCols];
-    } else if (
-      nonDatePk.length === sourceColumns.length &&
-      nonDatePk.every((c) => targetColSet.has(c))
+    // 2. Exact column name is a target Unique Key (e.g., PERIOD_SET_NAME, PERIOD_TYPE) and type matches
+    else if (ukCols.includes(srcCol) && typesCompatible(srcCol, srcCol)) {
+      resolved = [srcCol];
+    }
+    // 3. Non-self table has the exact same column name (compatible type) AND srcCol is NOT a
+    //    role-prefixed alias of target's single PK (e.g., AP_INVOICE_LINES_ALL.PO_LINE_ID ->
+    //    PO_LINE_LOCATIONS_ALL.PO_LINE_ID instead of LINE_LOCATION_ID, while keeping
+    //    BILL_TO_SITE_USE_ID -> SITE_USE_ID)
+    else if (
+      sourceTable !== targetTable &&
+      targetColMap.has(srcCol) &&
+      typesCompatible(srcCol, srcCol) &&
+      (!singlePk || (srcCol !== singlePk && !srcCol.endsWith("_" + singlePk)))
     ) {
-      resolved = [...nonDatePk];
+      resolved = [srcCol];
+    }
+    // 4. Target has a single PK (or single non-date PK) with compatible Oracle data type
+    else if (singlePk && typesCompatible(srcCol, singlePk)) {
+      resolved = [singlePk];
+    }
+    // 5. Target has a compatible Unique Key whose name is a suffix of srcCol
+    //    (e.g., ACCOUNTED_PERIOD_TYPE -> PERIOD_TYPE, FROM_ASSET_NUMBER -> ASSET_NUMBER,
+    //     TARGET_LEDGER_NAME -> NAME)
+    else {
+      const suffixUks = ukCols
+        .filter((u) => typesCompatible(srcCol, u) && srcCol.endsWith("_" + u))
+        .sort((a, b) => b.length - a.length);
+      if (suffixUks.length > 0) {
+        resolved = [suffixUks[0]];
+      } else {
+        // Fallback: compatible non-PK natural key suffix (e.g. ASSET_NUMBER, PERIOD_TYPE, NAME)
+        const naturalSuffix = targetColRows
+          .filter(
+            (r) =>
+              typesCompatible(srcCol, r.column_name) &&
+              r.column_name.length >= 4 &&
+              srcCol.endsWith("_" + r.column_name) &&
+              /(?:_NAME|_TYPE|_CODE|_NUMBER|_NUM|_KEY)$/.test(r.column_name)
+          )
+          .sort((a, b) => b.column_name.length - a.column_name.length);
+        if (naturalSuffix.length === 1) {
+          resolved = [naturalSuffix[0].column_name];
+        } else if (targetColMap.has(srcCol) && typesCompatible(srcCol, srcCol)) {
+          resolved = [srcCol];
+        }
+      }
+    }
+  } else {
+    // Composite FK (2+ columns)
+    if (sourceColumns.every((c) => typesCompatible(c, c))) {
+      resolved = [...sourceColumns];
+    } else {
+      // Order-independent smart matching against target PK / nonDatePk / UK columns
+      const candPool = [
+        ...new Set([...nonDatePk, ...pkCols, ...ukCols]),
+      ].filter((c) => targetColMap.has(c));
+
+      const used = new Set();
+      const matched = new Array(sourceColumns.length).fill(null);
+
+      // Pass A: exact column name matches
+      for (let i = 0; i < sourceColumns.length; i++) {
+        const sc = sourceColumns[i];
+        if (candPool.includes(sc) && !used.has(sc) && typesCompatible(sc, sc)) {
+          matched[i] = sc;
+          used.add(sc);
+        }
+      }
+      // Pass B: suffix/stem matches (e.g. ASSET_CATEGORY_ID -> CATEGORY_ID)
+      for (let i = 0; i < sourceColumns.length; i++) {
+        if (matched[i]) continue;
+        const sc = sourceColumns[i];
+        const hits = candPool.filter(
+          (cand) =>
+            !used.has(cand) &&
+            typesCompatible(sc, cand) &&
+            (sc.endsWith("_" + cand) || cand.endsWith("_" + sc))
+        );
+        if (hits.length === 1) {
+          matched[i] = hits[0];
+          used.add(hits[0]);
+        }
+      }
+      // Pass C: if target PK has exact same cardinality and only 1 unmatched col left
+      const pkBasis =
+        nonDatePk.length === sourceColumns.length
+          ? nonDatePk
+          : pkCols.length === sourceColumns.length
+          ? pkCols
+          : null;
+      if (pkBasis) {
+        const unmatchedIdx = matched
+          .map((v, idx) => (v ? -1 : idx))
+          .filter((idx) => idx >= 0);
+        const unusedPk = pkBasis.filter((c) => !used.has(c));
+        if (
+          unmatchedIdx.length === 1 &&
+          unusedPk.length === 1 &&
+          typesCompatible(sourceColumns[unmatchedIdx[0]], unusedPk[0])
+        ) {
+          matched[unmatchedIdx[0]] = unusedPk[0];
+          used.add(unusedPk[0]);
+        }
+      }
+
+      if (matched.every(Boolean)) {
+        resolved = matched;
+      }
     }
   }
 

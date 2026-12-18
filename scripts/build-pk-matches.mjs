@@ -15,6 +15,7 @@
 
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { baseOracleType } from "./oedm-parser.mjs";
 
 const SQLITE_PATH = path.join(process.cwd(), "data", "fusion-meta.sqlite");
 
@@ -137,7 +138,9 @@ export function buildPkMatches(db) {
 
   const existingFkPairs = new Set();
   for (const r of db
-    .prepare("SELECT source_table, target_table FROM relationships WHERE rel_type IN ('FK', 'VIEW_JOIN')")
+    .prepare(
+      "SELECT source_table, target_table FROM relationships WHERE rel_type IN ('FK', 'BIP_JOIN', 'VIEW_JOIN')"
+    )
     .all()) {
     existingFkPairs.add(`${r.source_table}::${r.target_table}`);
     existingFkPairs.add(`${r.target_table}::${r.source_table}`);
@@ -170,12 +173,12 @@ export function buildPkMatches(db) {
     moduleTables.get(mod).push(entry);
   }
 
-  console.log("Loading column index for real Fusion tables...");
-  const tableCols = new Map();
+  console.log("Loading column index and Oracle data types for real Fusion tables...");
+  const tableCols = new Map(); // tableName -> Map<colName, baseType>
   const globalColToTables = new Map();
   const colRows = db
     .prepare(
-      `SELECT c.table_name, c.column_name
+      `SELECT c.table_name, c.column_name, c.data_type
        FROM columns c
        JOIN objects o ON o.name = c.table_name
        WHERE o.object_type = 'T'`
@@ -184,12 +187,12 @@ export function buildPkMatches(db) {
 
   for (const r of colRows) {
     if (!realTableSet.has(r.table_name)) continue;
-    let set = tableCols.get(r.table_name);
-    if (!set) {
-      set = new Set();
-      tableCols.set(r.table_name, set);
+    let map = tableCols.get(r.table_name);
+    if (!map) {
+      map = new Map();
+      tableCols.set(r.table_name, map);
     }
-    set.add(r.column_name);
+    map.set(r.column_name, baseOracleType(r.data_type));
 
     let gList = globalColToTables.get(r.column_name);
     if (!gList) {
@@ -239,7 +242,7 @@ export function buildPkMatches(db) {
       for (const t of tables) {
         const cols = tableCols.get(t.name);
         if (!cols) continue;
-        for (const c of cols) {
+        for (const c of cols.keys()) {
           let list = colToTables.get(c);
           if (!list) {
             list = [];
@@ -251,13 +254,25 @@ export function buildPkMatches(db) {
 
       for (const parent of canonicalParents) {
         const pkCols = parent.corePk;
+        const parentCols = tableCols.get(parent.name);
+        if (!parentCols) continue;
         const candidates = colToTables.get(pkCols[0]) || [];
         for (const child of candidates) {
           if (child.name === parent.name) continue;
           if (existingFkPairs.has(`${child.name}::${parent.name}`)) continue;
 
           const childCols = tableCols.get(child.name);
-          if (!childCols || !pkCols.every((c) => childCols.has(c))) continue;
+          if (
+            !childCols ||
+            !pkCols.every((c) => {
+              if (!childCols.has(c)) return false;
+              const ct = childCols.get(c);
+              const pt = parentCols.get(c);
+              return !ct || !pt || ct === pt;
+            })
+          ) {
+            continue;
+          }
 
           const samePk =
             child.corePk.length === pkCols.length &&
@@ -291,6 +306,8 @@ export function buildPkMatches(db) {
     // PASS 2: Cross-module Oracle Fusion Enterprise Core Hubs (GL_CODE_COMBINATIONS, GL_LEDGERS, EGP_SYSTEM_ITEMS_B, etc.)
     for (const hub of ENTERPRISE_CORE_HUBS) {
       if (!realTableSet.has(hub.table)) continue;
+      const hubCols = tableCols.get(hub.table);
+      if (!hubCols) continue;
       const candidates = globalColToTables.get(hub.cols[0]) || [];
       const colJson = JSON.stringify(hub.cols);
 
@@ -300,7 +317,17 @@ export function buildPkMatches(db) {
         if (existingFkPairs.has(`${childName}::${hub.table}`)) continue;
 
         const childCols = tableCols.get(childName);
-        if (!childCols || !hub.cols.every((c) => childCols.has(c))) continue;
+        if (
+          !childCols ||
+          !hub.cols.every((c) => {
+            if (!childCols.has(c)) return false;
+            const ct = childCols.get(c);
+            const ht = hubCols.get(c);
+            return !ct || !ht || ct === ht;
+          })
+        ) {
+          continue;
+        }
 
         const childPk = corePkByTable.get(childName) || [];
         const samePk =

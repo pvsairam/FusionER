@@ -43,6 +43,7 @@ export const DrawEdge: React.FC<EdgeProps> = ({
   const isDimmed = Boolean(edgeData?.isDimmed);
 
   const isView = rel?.relType === "VIEW_SOURCE";
+  const isBipJoin = rel?.relType === "BIP_JOIN";
   const isViewJoin = rel?.relType === "VIEW_JOIN";
   const isPkMatch = rel?.relType === "PK_MATCH";
   const isCustom = rel?.relType === "CUSTOM";
@@ -73,6 +74,8 @@ export const DrawEdge: React.FC<EdgeProps> = ({
     ? "#10b981"
     : isView
     ? "#a78bfa"
+    : isBipJoin
+    ? "#0ea5e9"
     : isViewJoin
     ? "#14b8a6"
     : isPkMatch

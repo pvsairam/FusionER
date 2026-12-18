@@ -44,7 +44,7 @@ export interface RelationshipInfo {
   sourceColumns: string[];
   targetTable: string;
   targetColumns: string[];
-  relType: "FK" | "VIEW_JOIN" | "PK_MATCH" | "VIEW_SOURCE" | "CUSTOM";
+  relType: "FK" | "BIP_JOIN" | "VIEW_JOIN" | "PK_MATCH" | "VIEW_SOURCE" | "CUSTOM";
   cardinality: string;
   confidence: "EXACT" | "DOCUMENTED";
   sourceRef: string;

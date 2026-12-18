@@ -738,6 +738,10 @@ export const DrawSidebar: React.FC<DrawSidebarProps> = ({
                               <span className="ddb-pkmatch-pill">
                                 Same-Module PK Match (ofjdbc)
                               </span>
+                            ) : rel.relType === "BIP_JOIN" ? (
+                              <span className="ddb-verified-pill">
+                                <ShieldCheck size={11} /> Oracle 26D BIP SQL Join
+                              </span>
                             ) : rel.relType === "VIEW_JOIN" ? (
                               <span className="ddb-verified-pill">
                                 <ShieldCheck size={11} /> Oracle View SQL Join

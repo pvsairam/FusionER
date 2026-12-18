@@ -362,7 +362,12 @@ async function getColumnsForTable(tableName: string): Promise<ColumnInfo[]> {
   const raw = mod[tableName] || [];
   const fkCols = new Set<string>();
   for (const r of relsBySource.get(tableName) || []) {
-    if (r.relType === "FK" || r.relType === "VIEW_JOIN" || r.relType === "PK_MATCH") {
+    if (
+      r.relType === "FK" ||
+      r.relType === "BIP_JOIN" ||
+      r.relType === "VIEW_JOIN" ||
+      r.relType === "PK_MATCH"
+    ) {
       for (const c of r.sourceColumns) fkCols.add(c);
     }
   }
@@ -410,6 +415,15 @@ async function ensureLiveOedmSynced(tableName: string): Promise<void> {
         relsList.map((r) => `${r.sourceTable}::${r.sourceColumns.join(",")}::${r.targetTable}::${r.relType}`)
       );
 
+      const baseOracleType = (dt: string) => {
+        const s = String(dt || "").toUpperCase();
+        if (!s) return "";
+        if (s.startsWith("VARCHAR") || s.startsWith("CHAR") || s.startsWith("NVARCHAR") || s.startsWith("CLOB")) return "STR";
+        if (s.startsWith("NUMBER") || s.startsWith("INT") || s.startsWith("FLOAT") || s.startsWith("BINARY_")) return "NUM";
+        if (s.startsWith("DATE") || s.startsWith("TIMESTAMP")) return "DATE";
+        return s;
+      };
+
       for (const fk of parsed.foreignKeys || []) {
         const srcObj = objectsMap.get(fk.sourceTable);
         const tgtObj = objectsMap.get(fk.targetTable);
@@ -418,14 +432,74 @@ async function ensureLiveOedmSynced(tableName: string): Promise<void> {
         const key = `${fk.sourceTable}::${fk.sourceColumns.join(",")}::${fk.targetTable}::FK`;
         if (existingKeys.has(key)) continue;
 
-        const nonDatePk = tgtObj.pk_columns.filter((c) => !DATE_EFFECTIVE_COLS.has(c));
+        const [srcMod, tgtMod] = await Promise.all([
+          loadModuleColumns(srcObj.app_short_name),
+          loadModuleColumns(tgtObj.app_short_name),
+        ]);
+        const srcRaw = srcMod[fk.sourceTable] || [];
+        const tgtRaw = tgtMod[fk.targetTable] || [];
+        const srcTypeMap = new Map(srcRaw.map((c) => [c[0], baseOracleType(c[1])]));
+        const tgtColMap = new Map(
+          tgtRaw.map((c) => [c[0], { baseType: baseOracleType(c[1]), isUk: Boolean(c[6]) }])
+        );
+        const compat = (sc: string, tc: string) => {
+          const ti = tgtColMap.get(tc);
+          if (!ti) return false;
+          const st = srcTypeMap.get(sc) || "";
+          return !st || !ti.baseType || st === ti.baseType;
+        };
+
+        const pkCols = tgtObj.pk_columns;
+        const nonDatePk = pkCols.filter((c) => !DATE_EFFECTIVE_COLS.has(c));
+        const ukCols = tgtRaw.filter((c) => Boolean(c[6])).map((c) => c[0]);
         let targetCols: string[] = [];
+
         if (fk.sourceColumns.length === 1) {
-          if (tgtObj.pk_columns.length === 1) targetCols = [tgtObj.pk_columns[0]];
-          else if (nonDatePk.length === 1) targetCols = [nonDatePk[0]];
-          else if (tgtObj.pk_columns.includes(fk.sourceColumns[0])) targetCols = [fk.sourceColumns[0]];
-        } else if (nonDatePk.length === fk.sourceColumns.length) {
-          targetCols = [...nonDatePk];
+          const sc = fk.sourceColumns[0];
+          const singlePk = pkCols.length === 1 ? pkCols[0] : nonDatePk.length === 1 ? nonDatePk[0] : null;
+          if (pkCols.includes(sc) && compat(sc, sc)) {
+            targetCols = [sc];
+          } else if (ukCols.includes(sc) && compat(sc, sc)) {
+            targetCols = [sc];
+          } else if (
+            fk.sourceTable !== fk.targetTable &&
+            tgtColMap.has(sc) &&
+            compat(sc, sc) &&
+            (!singlePk || (sc !== singlePk && !sc.endsWith("_" + singlePk)))
+          ) {
+            targetCols = [sc];
+          } else if (singlePk && compat(sc, singlePk)) {
+            targetCols = [singlePk];
+          } else {
+            const sufUk = ukCols
+              .filter((u) => compat(sc, u) && sc.endsWith("_" + u))
+              .sort((a, b) => b.length - a.length);
+            if (sufUk.length > 0) targetCols = [sufUk[0]];
+            else if (tgtColMap.has(sc) && compat(sc, sc)) targetCols = [sc];
+          }
+        } else if (fk.sourceColumns.every((c) => compat(c, c))) {
+          targetCols = [...fk.sourceColumns];
+        } else {
+          const pool = [...new Set([...nonDatePk, ...pkCols, ...ukCols])].filter((c) => tgtColMap.has(c));
+          const used = new Set<string>();
+          const matched: Array<string | null> = fk.sourceColumns.map(() => null);
+          fk.sourceColumns.forEach((sc, i) => {
+            if (pool.includes(sc) && !used.has(sc) && compat(sc, sc)) {
+              matched[i] = sc;
+              used.add(sc);
+            }
+          });
+          fk.sourceColumns.forEach((sc, i) => {
+            if (matched[i]) return;
+            const hits = pool.filter(
+              (cand) => !used.has(cand) && compat(sc, cand) && (sc.endsWith("_" + cand) || cand.endsWith("_" + sc))
+            );
+            if (hits.length === 1) {
+              matched[i] = hits[0];
+              used.add(hits[0]);
+            }
+          });
+          if (matched.every(Boolean)) targetCols = matched as string[];
         }
 
         const isExact = targetCols.length === fk.sourceColumns.length && targetCols.length > 0;
@@ -675,7 +749,13 @@ export async function staticGetTableDetails(
   await ensureLiveOedmSynced(up);
   const columns = await getColumnsForTable(up);
 
-  const relOrder: Record<string, number> = { FK: 1, VIEW_JOIN: 2, VIEW_SOURCE: 3, PK_MATCH: 4 };
+  const relOrder: Record<string, number> = {
+    FK: 1,
+    BIP_JOIN: 2,
+    VIEW_JOIN: 3,
+    VIEW_SOURCE: 4,
+    PK_MATCH: 5,
+  };
   const filterRel = (r: RelationshipInfo) => includePkMatches || r.relType !== "PK_MATCH";
 
   const outgoing = (relsBySource.get(up) || [])
@@ -718,7 +798,13 @@ export async function staticGetDiagramGraph(
   await Promise.all(clean.map((t) => ensureLiveOedmSynced(t)));
 
   const set = new Set(clean);
-  const relOrder: Record<string, number> = { FK: 1, VIEW_JOIN: 2, VIEW_SOURCE: 3, PK_MATCH: 4 };
+  const relOrder: Record<string, number> = {
+    FK: 1,
+    BIP_JOIN: 2,
+    VIEW_JOIN: 3,
+    VIEW_SOURCE: 4,
+    PK_MATCH: 5,
+  };
   const edges: RelationshipInfo[] = [];
 
   for (const t of clean) {
@@ -832,7 +918,13 @@ export async function staticGenerateSqlJoin(params: {
         .join(" AND "),
     }));
 
-  const relPriority: Record<string, number> = { CUSTOM: 0, FK: 1, VIEW_JOIN: 2, PK_MATCH: 3 };
+  const relPriority: Record<string, number> = {
+    CUSTOM: 0,
+    FK: 1,
+    BIP_JOIN: 2,
+    VIEW_JOIN: 3,
+    PK_MATCH: 4,
+  };
   const sortedRels = [...sanitizedCustom, ...dbRels].sort((a, b) => {
     const pa = relPriority[a.relType] ?? 9;
     const pb = relPriority[b.relType] ?? 9;

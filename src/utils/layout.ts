@@ -105,9 +105,10 @@ export function bundleRelationships(
   const relOrder: Record<string, number> = {
     CUSTOM: 0,
     FK: 1,
-    VIEW_JOIN: 2,
-    PK_MATCH: 3,
-    VIEW_SOURCE: 4,
+    BIP_JOIN: 2,
+    VIEW_JOIN: 3,
+    PK_MATCH: 4,
+    VIEW_SOURCE: 5,
   };
   const out: BundledEdgeGroup[] = [];
   for (const [key, list] of groups) {
